@@ -15,9 +15,12 @@ services:
     network_mode: host
     privileged: true
     volumes:
+      - /tmp/pulse:/pulse
       - /dev:/dev
       - /run/udev:/run/udev:ro
       - ./config:/ws/config:ro
     environment:
+      LD_PRELOAD: libros2_pulse.so
+      ROS_TOPIC_STATS_OUTPUT_FILE: /pulse/stm32.log
       RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}

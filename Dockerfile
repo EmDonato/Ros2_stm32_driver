@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
     python3-colcon-common-extensions \
     ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
+    ros-${ROS_DISTRO}-ros2-pulse \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /ws
