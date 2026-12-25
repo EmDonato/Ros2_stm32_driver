@@ -79,6 +79,13 @@ public:
       "cmd_timeout_s",
       0.3);
 
+    wheel_stall_command_threshold_ = declare_parameter<double>(
+      "wheel_stall_command_threshold", 0.03);
+    wheel_stall_speed_threshold_ = declare_parameter<double>(
+      "wheel_stall_speed_threshold", 0.005);
+    wheel_stall_timeout_s_ = declare_parameter<double>(
+      "wheel_stall_timeout_s", 1.0);
+
     const auto control_service =
       this->declare_parameter<std::string>(
       "control_service",
@@ -327,6 +334,12 @@ private:
   double wheel_base_{0.2};
 
   double cmd_timeout_s_{0.3};
+  double wheel_stall_command_threshold_{0.03};
+  double wheel_stall_speed_threshold_{0.005};
+  double wheel_stall_timeout_s_{1.0};
+  std::chrono::steady_clock::time_point left_stall_since_{};
+  std::chrono::steady_clock::time_point right_stall_since_{};
+  bool wheel_stall_latched_{false};
 
   std::unique_ptr<stm32_driver::SerialPort> serial_port_;
   std::unique_ptr<stm32_driver::DifferentialDriveOdometry> odometry_;
@@ -868,6 +881,13 @@ private:
       omega_right *
       radius_;
 
+    check_wheel_stall_(
+      0, latest_v_ - latest_w_ * wheel_base_ * 0.5,
+      velocity_left, left_stall_since_, pwm_data[0]);
+    check_wheel_stall_(
+      1, latest_v_ + latest_w_ * wheel_base_ * 0.5,
+      velocity_right, right_stall_since_, pwm_data[1]);
+
 
     // ==========================================================
     // Integrate wheel positions
@@ -1049,6 +1069,37 @@ private:
 
     wheels_pub_->publish(
       wheel_speeds);
+  }
+
+  void check_wheel_stall_(
+    size_t index, double requested, double measured,
+    std::chrono::steady_clock::time_point & stall_since, uint32_t pwm)
+  {
+    if (wheel_stall_latched_) {return;}
+    const auto now = std::chrono::steady_clock::now();
+    if (std::abs(requested) < wheel_stall_command_threshold_ ||
+      std::abs(measured) >= wheel_stall_speed_threshold_)
+    {
+      stall_since = {};
+      return;
+    }
+    if (stall_since == std::chrono::steady_clock::time_point{}) {
+      stall_since = now;
+      return;
+    }
+    const double elapsed = std::chrono::duration<double>(now - stall_since).count();
+    if (elapsed < wheel_stall_timeout_s_) {return;}
+
+    wheel_stall_latched_ = true;
+    latest_v_ = 0.0f;
+    latest_w_ = 0.0f;
+    command_deadline_ = {};
+    RCLCPP_ERROR(
+      get_logger(),
+      "Wheel stall detected: %s wheel (index %zu), requested %.3f m/s, "
+      "measured %.3f m/s, PWM %u for %.2f s. Stopping robot and latching fault.",
+      index == 0 ? "left" : "right", index, requested, measured, pwm, elapsed);
+    (void)send_velocity_packet_(0.0f, 0.0f);
   }
 
 
@@ -1273,6 +1324,9 @@ private:
   void velocity_callback_(
     const geometry_msgs::msg::TwistStamped::SharedPtr message)
   {
+    if (wheel_stall_latched_) {
+      return;
+    }
     const rclcpp::Time now =
       this->now();
 
