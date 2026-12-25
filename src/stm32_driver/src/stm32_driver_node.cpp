@@ -62,7 +62,7 @@ public:
     cmd_frequency_ms_ =
       this->declare_parameter<int>(
       "cmd_frequency_ms",
-      20);
+      25);
 
     radius_ =
       this->declare_parameter<double>(
@@ -77,7 +77,7 @@ public:
     cmd_timeout_s_ =
       this->declare_parameter<double>(
       "cmd_timeout_s",
-      0.5);
+      0.3);
 
     const auto control_service =
       this->declare_parameter<std::string>(
@@ -195,7 +195,7 @@ public:
     ref_sub_ =
       create_subscription<geometry_msgs::msg::TwistStamped>(
       "/cmd_vel",
-      rclcpp::SensorDataQoS(),
+      rclcpp::SensorDataQoS().keep_last(1),
 
       std::bind(
         &Stm32Driver::velocity_callback_,
@@ -238,7 +238,7 @@ public:
     // Sends the CURRENT reference to STM32 at fixed rate.
     //
     // Default:
-    // 20 ms -> 50 Hz
+    // 25 ms -> 40 Hz
     // ============================================================
 
     command_timer_ =
@@ -320,13 +320,13 @@ private:
   int frequency_ms_{5};
 
   // Velocity TX period to STM32
-  int cmd_frequency_ms_{20};
+  int cmd_frequency_ms_{25};
 
   double radius_{0.0346};
 
   double wheel_base_{0.2};
 
-  double cmd_timeout_s_{0.5};
+  double cmd_timeout_s_{0.3};
 
   std::unique_ptr<stm32_driver::SerialPort> serial_port_;
   std::unique_ptr<stm32_driver::DifferentialDriveOdometry> odometry_;
@@ -376,8 +376,8 @@ private:
 
   float latest_w_{0.0f};
 
-  // Have we ever received a valid command?
-  bool have_cmd_{false};
+  // An expired command stays stopped even if ROS time pauses or jumps.
+  std::chrono::steady_clock::time_point command_deadline_{};
 
 
   // ============================================================
@@ -499,7 +499,7 @@ private:
               "IMU scale must be positive; orientation variance must be positive or -1");
     }
 
-    if (cmd_timeout_s_ <= 0.0) {
+    if (!std::isfinite(cmd_timeout_s_) || cmd_timeout_s_ <= 0.0) {
 
       throw std::invalid_argument(
               "cmd_timeout_s must be greater than zero");
@@ -1349,40 +1349,31 @@ private:
     // Store latest valid reference
     // ==========================================================
 
-    latest_v_ =
-      static_cast<float>(
-        message->twist.linear.x);
+    const float linear = static_cast<float>(message->twist.linear.x);
+    const float angular = static_cast<float>(message->twist.angular.z);
+    if (!std::isfinite(linear) || !std::isfinite(angular)) {
+      command_deadline_ = {};
+      return;
+    }
 
+    latest_v_ = linear;
+    latest_w_ = angular;
+    last_stamp_ = stamp;
 
-    latest_w_ =
-      static_cast<float>(
-        message->twist.angular.z);
-
-
-    last_stamp_ =
-      stamp;
-    have_cmd_ =
-      true;
+    // Transit time consumes the timeout. A future stamp cannot extend it.
+    const double remaining = cmd_timeout_s_ - (age > 0.0 ? age : 0.0);
+    command_deadline_ = std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(remaining));
   }
 
 
-  // ============================================================
-  // Periodic reference transmission
-  //
-  // Called at fixed rate.
-  //
-  // Latest valid command wins and is kept until a new one arrives.
-  // Before the first valid command, 0,0 is transmitted.
-  // ============================================================
-
+  // Send zero at startup and on every tick after the publisher goes silent.
   void send_reference_()
   {
-    const float v_ref =
-      have_cmd_ ? latest_v_ : 0.0f;
-
-    const float w_ref =
-      have_cmd_ ? latest_w_ : 0.0f;
-
+    const bool fresh = std::chrono::steady_clock::now() < command_deadline_;
+    const float v_ref = fresh ? latest_v_ : 0.0f;
+    const float w_ref = fresh ? latest_w_ : 0.0f;
 
     // ==========================================================
     // Always send current reference to STM32

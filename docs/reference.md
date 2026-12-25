@@ -101,6 +101,15 @@ Published topics:
 
 The driver publishes accepted commands as `Twist` on `/cmd_vel/accepted`, subscribes to `/cmd_vel` (`TwistStamped`) and provides the
 `robot_interfaces/srv/ControlCommand` service at `control/command` by default.
+The host sends the latest velocity reference every 25 ms (40 Hz). A successful
+serial write produces `/cmd_vel/accepted`, including zero references. Use
+`/enc/twist_wheels` to check measured wheel speeds and reported PWM.
+After `cmd_timeout_s` (0.3 s by default), the running driver sends zero on the
+next tick until a fresh command arrives. Transport age counts against the
+timeout. The host cannot stop motors through a disconnected serial link.
+Run `python3 tests/smoke_command_timeout.py` in an isolated driver container
+with the tests mounted and ROS sourced. It uses a pseudo-terminal.
+
 IMU and magnetometer messages use the `imu_link` frame. Encoder twist uses
 `base_link`, while raw encoder odometry uses `enc_odom` as its parent. Joint
 names remain `left_wheel_joint` and
