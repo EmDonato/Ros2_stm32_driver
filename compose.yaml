@@ -14,6 +14,7 @@ services:
         interfaces: ${INTERFACES_CONTEXT:-../../interfaces}
     network_mode: host
     privileged: true
+    user: "0:0"
     volumes:
       - /tmp/pulse:/pulse
       - /dev:/dev
@@ -21,6 +22,7 @@ services:
       - ./config:/ws/config:ro
     environment:
       LD_PRELOAD: libros2_pulse.so
+      ROS_TOPIC_STATS_JITTER: "1"
       ROS_TOPIC_STATS_OUTPUT_FILE: /pulse/stm32.log
       RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
